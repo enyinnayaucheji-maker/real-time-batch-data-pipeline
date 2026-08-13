@@ -1,0 +1,9 @@
+version: 2
+
+sources:
+  - name: mini_pipeline
+    schema: mini_pipeline
+
+    tables:
+      - name: bronze_exchange_rates
+      - name: bronze_crypto_prices

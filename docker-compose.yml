@@ -1,0 +1,226 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:latest
+    container_name: mini_clickhouse
+
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+
+    environment:
+      CLICKHOUSE_DB: mini_pipeline
+      CLICKHOUSE_USER: airflow
+      CLICKHOUSE_PASSWORD: airflow_password
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./clickhouse/init:/docker-entrypoint-initdb.d
+
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "clickhouse-client --user airflow --password airflow_password --query 'SELECT 1'"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+    networks:
+      - mini_pipeline_network
+
+    restart: unless-stopped
+
+
+  nifi:
+    image: apache/nifi:latest
+    container_name: mini_nifi
+
+    ports:
+      - "8443:8443"
+
+    environment:
+      SINGLE_USER_CREDENTIALS_USERNAME: admin
+      SINGLE_USER_CREDENTIALS_PASSWORD: Admin123456!
+
+    volumes:
+      - ./nifi/drivers:/opt/nifi/nifi-current/drivers
+
+    networks:
+      - mini_pipeline_network
+
+    restart: unless-stopped
+
+
+  postgres:
+    image: postgres:16
+    container_name: mini_airflow_postgres
+
+    environment:
+      POSTGRES_USER: airflow_user
+      POSTGRES_PASSWORD: airflow_password
+      POSTGRES_DB: airflow_metadata
+
+    volumes:
+      - airflow_postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U airflow_user -d airflow_metadata"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+    networks:
+      - mini_pipeline_network
+
+    restart: unless-stopped
+
+
+  airflow-init:
+    build:
+      context: ./airflow
+
+    container_name: mini_airflow_init
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+      clickhouse:
+        condition: service_healthy
+
+    environment:
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow_user:airflow_password@postgres/airflow_metadata
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__WEBSERVER__SECRET_KEY: mini_pipeline_secret_key
+
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_DATABASE: mini_pipeline
+      CLICKHOUSE_USER: airflow
+      CLICKHOUSE_PASSWORD: airflow_password
+
+    command: >
+      bash -c "
+      airflow db migrate &&
+      airflow users create
+      --username admin
+      --password admin
+      --firstname Maurice
+      --lastname Admin
+      --role Admin
+      --email admin@example.com
+      || true
+      "
+
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./airflow/logs:/opt/airflow/logs
+      - ./airflow/plugins:/opt/airflow/plugins
+      - ./data:/opt/airflow/data
+
+    networks:
+      - mini_pipeline_network
+
+
+  airflow-webserver:
+    build:
+      context: ./airflow
+
+    container_name: mini_airflow_webserver
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+      clickhouse:
+        condition: service_healthy
+
+      airflow-init:
+        condition: service_completed_successfully
+
+    environment:
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow_user:airflow_password@postgres/airflow_metadata
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__WEBSERVER__SECRET_KEY: mini_pipeline_secret_key
+
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_DATABASE: mini_pipeline
+      CLICKHOUSE_USER: airflow
+      CLICKHOUSE_PASSWORD: airflow_password
+
+    command: webserver
+
+    ports:
+      - "8080:8080"
+
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./airflow/logs:/opt/airflow/logs
+      - ./airflow/plugins:/opt/airflow/plugins
+      - ./data:/opt/airflow/data
+
+    networks:
+      - mini_pipeline_network
+
+    restart: unless-stopped
+
+
+  airflow-scheduler:
+    build:
+      context: ./airflow
+
+    container_name: mini_airflow_scheduler
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+      clickhouse:
+        condition: service_healthy
+
+      airflow-init:
+        condition: service_completed_successfully
+
+    environment:
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow_user:airflow_password@postgres/airflow_metadata
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__WEBSERVER__SECRET_KEY: mini_pipeline_secret_key
+
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_DATABASE: mini_pipeline
+      CLICKHOUSE_USER: airflow
+      CLICKHOUSE_PASSWORD: airflow_password
+
+    command: scheduler
+
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./airflow/logs:/opt/airflow/logs
+      - ./airflow/plugins:/opt/airflow/plugins
+      - ./data:/opt/airflow/data
+
+    networks:
+      - mini_pipeline_network
+
+    restart: unless-stopped
+
+
+volumes:
+  clickhouse_data:
+  airflow_postgres_data:
+
+
+networks:
+  mini_pipeline_network:
+    driver: bridge
